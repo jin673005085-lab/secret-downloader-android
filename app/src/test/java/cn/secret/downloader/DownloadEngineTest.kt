@@ -128,14 +128,10 @@ class DownloadEngineTest {
         }
     }
 
-    @Test fun tokensMatchActualJavascriptForMoreThanOneHundredSnowflakeIds() {
-        val rows = javaClass.getResourceAsStream("/twitter-token-fixture.tsv")!!.bufferedReader().use { it.readLines() }
-        assertTrue(rows.size >= 100)
-        for (row in rows) {
-            val (id, token) = row.split('\t')
-            assertEquals(id, token, DownloadEngine.syndicationToken(id))
+    @Test fun xLinksUseTheSamePostIdAcrossShareUrlFormats() {
+        for (prefix in listOf("i/status", "i/web/status", "name/status", "name/statuses", "statuses")) {
+            assertEquals("123", DownloadEngine.tweetPath.matchEntire("/$prefix/123/video/2")?.groupValues?.get(1))
         }
-        assertThrows(IllegalArgumentException::class.java) { DownloadEngine.syndicationToken("0") }
     }
 
     @Test fun recognizesActualImageBytesAndRejectsHtml() {

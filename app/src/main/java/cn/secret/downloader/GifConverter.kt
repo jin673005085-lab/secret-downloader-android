@@ -39,7 +39,7 @@ internal data class GifPlan(
 }
 
 internal object GifParameters {
-    fun parse(value: String, durationMs: Long, sourceWidth: Int, sourceHeight: Int, streamIndex: Int = 0): GifPlan {
+    fun parse(value: String, durationMs: Long, sourceWidth: Int, sourceHeight: Int, streamIndex: Int = 0, downloaded: Boolean = false): GifPlan {
         require(durationMs > 0 && sourceWidth > 0 && sourceHeight > 0 && streamIndex >= 0) { "视频参数无效" }
         val data = JSONObject(value)
         val start = data.optLong("startMs", 0)
@@ -49,7 +49,8 @@ internal object GifParameters {
         require(fps in listOf(10, 15, 20)) { "GIF 帧率需为 10、15 或 20" }
         val requestedWidth = data.optInt("width", 480)
         require(requestedWidth in listOf(0, 320, 480, 720)) { "GIF 宽度无效" }
-        val width = ((if (requestedWidth == 0) sourceWidth else requestedWidth) / 2 * 2).coerceAtLeast(2)
+        val chosenWidth = if (requestedWidth == 0) sourceWidth else if (downloaded) minOf(sourceWidth, requestedWidth) else requestedWidth
+        val width = (chosenWidth / 2 * 2).coerceAtLeast(2)
         val height = ((width.toDouble() * sourceHeight / sourceWidth).toInt() / 2 * 2).coerceAtLeast(2)
         require(width <= 65_534 && height <= 65_534) { "GIF 尺寸过大" }
         val speed = data.optDouble("speed", 1.0)
@@ -61,8 +62,9 @@ internal object GifParameters {
             "once", "一次", "播放一次", "-1" -> -1
             else -> throw IllegalArgumentException("GIF 循环方式无效")
         }
-        return GifPlan(start, (end - start).coerceAtMost(15_000), fps, width, height, speed,
-            quality in listOf("high", "高", "高清"), loop, end - start > 15_000, streamIndex)
+        val clip = if (downloaded) end - start else (end - start).coerceAtMost(15_000)
+        return GifPlan(start, clip, fps, width, height, speed,
+            quality in listOf("high", "高", "高清"), loop, clip < end - start, streamIndex)
     }
 }
 
@@ -88,6 +90,7 @@ object GifConverter {
         output: File,
         params: String,
         onProgress: (Float) -> Unit,
+        downloaded: Boolean = false,
         onStatus: (String) -> Unit = {},
     ): File {
         require(input.isFile && input.length() > 0) { "视频文件为空" }
@@ -114,7 +117,7 @@ object GifConverter {
             sideData?.getJSONObject(index)?.takeIf { it.has("rotation") }?.optInt("rotation")
         } ?: video.optJSONObject("tags")?.optString("rotate")?.toIntOrNull() ?: 0
         if (rotation % 180 in listOf(-90, 90)) { val previous = width; width = height; height = previous }
-        val plan = GifParameters.parse(params, (durationSeconds * 1_000).toLong().coerceAtLeast(1), width, height, video.getInt("index"))
+        val plan = GifParameters.parse(params, (durationSeconds * 1_000).toLong().coerceAtLeast(1), width, height, video.getInt("index"), downloaded)
         val progress = GifProgress(plan.outputDurationUs, onProgress)
         progress.emit(0f)
         if (plan.trimmed) onStatus("所选片段超过 15 秒，已自动截取前 15 秒。")

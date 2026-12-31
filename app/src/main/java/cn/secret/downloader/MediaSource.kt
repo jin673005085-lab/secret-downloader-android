@@ -10,6 +10,8 @@ data class MediaSource(
     val selectionId: String? = null,
     val videoInfo: org.json.JSONObject? = null,
     val previewUrls: List<String> = emptyList(),
+    internal val legacyFileName: String? = null,
+    internal val mediaProxy: String? = null,
 ) {
     internal val previewCandidates: List<String> get() = previewUrls.ifEmpty {
         livePhotoCoverUrls ?: if (kind == "图片") urls else emptyList()
@@ -26,7 +28,7 @@ data class MediaSource(
         val identity = selectionId ?: (livePhotoCoverUrls?.firstOrNull() ?: urls.first()).let {
             java.net.URI(it).rawPath.orEmpty()
         }
-        // Include the slot so a changed album cannot reuse another attachment's partial file or journal.
+        // Bind the selection to the same attachment and on-disk name.
         val bytes = java.security.MessageDigest.getInstance("SHA-256")
             .digest("$fileName\u0000$identity".toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { byte -> "%02x".format(byte.toInt() and 255) }

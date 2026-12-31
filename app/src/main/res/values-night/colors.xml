@@ -1,10 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ui_background">#13141B</color>
-    <color name="ui_surface">#1F212B</color>
-    <color name="ui_surface_muted">#2A2D39</color>
-    <color name="ui_text">#F1F2F8</color>
-    <color name="ui_text_secondary">#B0B4C5</color>
+    <color name="ui_background">#101317</color>
+    <color name="ui_surface">#1B2027</color>
+    <color name="ui_surface_muted">#262D36</color>
+    <color name="ui_track">#394553</color>
+    <color name="ui_edge">#12FFFFFF</color>
+    <color name="ui_shadow">#000000</color>
+    <color name="ui_text">#F5F7FA</color>
+    <color name="ui_text_secondary">#B2BDCC</color>
     <color name="ui_primary">#70ACFF</color>
     <color name="ui_primary_text">#70ACFF</color>
     <color name="ui_on_primary">#10233E</color>

@@ -21,7 +21,12 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** All movement is canvas-only; a progress tick never changes its row's layout. */
-class JellyProgressBar(context: Context, private val theme: UiTheme, private val thicknessDp: Int = 6) : View(context) {
+class JellyProgressBar(
+    context: Context,
+    private val theme: UiTheme,
+    private val thicknessDp: Int = 6,
+    private val animateSweep: Boolean = true
+) : View(context) {
     private val value = ProgressValue()
     private var status = TaskStatus.RUNNING
     private var fill = 0f
@@ -131,7 +136,7 @@ class JellyProgressBar(context: Context, private val theme: UiTheme, private val
             if (status == TaskStatus.COMPLETED) finishCompletion()
         }
         if (isWorking()) {
-            if (!sweepAnimator.isStarted) sweepAnimator.start()
+            if (animateSweep && !sweepAnimator.isStarted) sweepAnimator.start()
             if (target == null) {
                 if (!capsuleSpring.isRunning) capsuleSpring.setStartValue(capsule).animateToFinalPosition(capsuleTarget)
             } else capsuleSpring.cancel()
@@ -187,7 +192,7 @@ class JellyProgressBar(context: Context, private val theme: UiTheme, private val
         val saved = canvas.save()
         canvas.translate(shake, 0f)
         paint.shader = null
-        paint.color = theme.muted
+        paint.color = theme.track
         canvas.drawRoundRect(track, half, half, paint)
         val color = when (status) {
             TaskStatus.PAUSED, TaskStatus.INTERRUPTED -> theme.warning
@@ -219,7 +224,7 @@ class JellyProgressBar(context: Context, private val theme: UiTheme, private val
         canvas.clipPath(clipPath)
         paint.color = color
         canvas.drawPath(fillPath, paint)
-        if (isWorking() && motion.allowed) {
+        if (animateSweep && isWorking() && motion.allowed) {
             canvas.clipPath(fillPath)
             val band = (right - left) * 0.32f
             highlightMatrix.setScale(band / 2f, 1f)

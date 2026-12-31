@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.CheckBox
 import android.widget.ImageView
 import java.io.ByteArrayOutputStream
@@ -85,14 +87,38 @@ internal object MediaPickerSmokeTest {
                     if (!enlargedVisible) android.os.SystemClock.sleep(100)
                 } while (!enlargedVisible && android.os.SystemClock.uptimeMillis() < deadline)
                 check(enlargedVisible) { "The enlarged image was not rendered on screen" }
+                // Slide from the photo to the video with no preview. The check mark must
+                // affect the current item only, even after the carousel wraps around.
+                val metrics = source.resources.displayMetrics
+                val down = android.os.SystemClock.uptimeMillis()
+                for (i in 0..5) {
+                    val action = when (i) {
+                        0 -> MotionEvent.ACTION_DOWN
+                        5 -> MotionEvent.ACTION_UP
+                        else -> MotionEvent.ACTION_MOVE
+                    }
+                    val x = metrics.widthPixels / 2f + (65 - i * 26) * metrics.density
+                    val event = MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(),
+                        action, x, metrics.heightPixels / 2f, 0)
+                    try { instrumentation.sendPointerSync(event) } finally { event.recycle() }
+                }
+                instrumentation.waitForIdleSync()
+                val root = checkNotNull(instrumentation.uiAutomation.rootInActiveWindow)
+                check(root.findAccessibilityNodeInfosByText("视频 · 1 / 2").isNotEmpty())
+                val choose = root.findAccessibilityNodeInfosByText("已选择").single { it.isClickable }
+                check(choose.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                fixture.await("carousel selection synced") {
+                    val content = checkNotNull(dialog.window).decorView
+                    !content.findViewWithTag<CheckBox>("media_check_0").isChecked &&
+                        content.findViewWithTag<CheckBox>("media_check_1").isChecked
+                }
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                 fixture.main {
                     check(dialog.isShowing)
                     val content = checkNotNull(dialog.window).decorView
                     val first = content.findViewWithTag<CheckBox>("media_check_0")
                     val second = content.findViewWithTag<CheckBox>("media_check_1")
-                    check(first.isChecked && second.isChecked)
-                    first.performClick()
+                    check(!first.isChecked && second.isChecked)
                     second.performClick()
                     check(!dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled)
                     second.performClick()
@@ -142,7 +168,7 @@ internal object MediaPickerSmokeTest {
                     fixture.main { dialog.dismiss() }
                 }
             }
-            return "Media picker: thumbnail and enlarged image rendered, cancel and empty selection, selected-only transfer and MediaStore readback, GIF and MP4-backed first frames and badges"
+            return "Media picker: thumbnail, enlarged image, swipe and synced selection, cancel and empty selection, selected-only transfer and MediaStore readback, GIF and MP4-backed first frames and badges"
         } finally {
             folder.deleteRecursively()
             fixture.finish()

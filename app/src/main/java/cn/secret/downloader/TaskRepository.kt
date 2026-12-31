@@ -82,11 +82,15 @@ class TaskRepository private constructor(context: Context) {
         }
     }
 
-    fun create(type: TaskType, title: String, sourceUrl: String? = null, params: String = "{}"): Task {
+    fun create(type: TaskType, title: String, sourceUrl: String? = null, params: String = "{}"): Task =
+        create(type, title, sourceUrl, params, instagramPreview = null)
+
+    internal fun create(type: TaskType, title: String, sourceUrl: String?, params: String, instagramPreview: List<MediaSource>?): Task {
         require(title.isNotBlank()) { "任务标题不能为空" }
         JSONObject(params)
         val task = Task(UUID.randomUUID().toString(), type, title.trim(), sourceUrl = sourceUrl, params = params)
         onMain {
+            if (instagramPreview != null) DownloadEngine.instagramDownloads.remember(task.id, instagramPreview)
             update(listOf(task), "已创建任务，等待执行。")
             launch(task)
         }

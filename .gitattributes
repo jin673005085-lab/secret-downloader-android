@@ -8,3 +8,4 @@ gradlew text eol=lf
 *.mp4 binary
 *.webm binary
 app/src/main/res/raw/ytdlp binary
+app/src/main/assets/x_resolver.py -text

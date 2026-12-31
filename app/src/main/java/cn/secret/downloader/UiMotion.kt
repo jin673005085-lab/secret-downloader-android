@@ -7,12 +7,13 @@ import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.widget.TextView
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
 
 object UiMotion {
-    private fun enabled(view: View): Boolean = if (Build.VERSION.SDK_INT >= 26) {
+    internal fun enabled(view: View): Boolean = if (Build.VERSION.SDK_INT >= 26) {
         ValueAnimator.areAnimatorsEnabled()
     } else {
         Settings.Global.getFloat(view.context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
@@ -57,6 +58,19 @@ object UiMotion {
 
     fun haptic(view: View) {
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+    }
+
+    /** Change the accessible value immediately, then settle the new label into its slot. */
+    fun replace(view: TextView, value: String) {
+        if (view.text.toString() == value) return
+        view.text = value
+        view.animate().cancel()
+        view.alpha = 1f
+        view.translationY = 0f
+        if (!view.isShown || !enabled(view)) return
+        view.alpha = .42f
+        view.translationY = 4f * view.resources.displayMetrics.density
+        view.animate().alpha(1f).translationY(0f).setDuration(165).start()
     }
 
     fun enter(view: View, index: Int) {

@@ -14,3 +14,12 @@ local.properties
 *.db-shm
 *.db-wal
 *.log
+cookie.txt
+cookies.txt
+*.cookies.txt
+*.cookie.txt
+
+# Small synthetic files used by the bundled demo and the device tests.
+!app/src/main/res/raw/demo_motion.mp4
+!app/src/androidTest/assets/h264-aac-9s.mp4
+!app/src/androidTest/assets/vp9-opus-9s.webm

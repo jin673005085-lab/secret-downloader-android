@@ -29,6 +29,8 @@ class MotionPhotoSmokeInstrumentation : Instrumentation() {
     private var engineStartup = false
     private var remoteDownload = false
     private var instagramUrl: String? = null
+    private var updateTest: String? = null
+    private var qaProxy: String? = null
     private var recovery: String? = null
 
     override fun onCreate(arguments: Bundle?) {
@@ -46,15 +48,18 @@ class MotionPhotoSmokeInstrumentation : Instrumentation() {
         engineStartup = arguments?.getString("engine_startup") == "true"
         remoteDownload = arguments?.getString("remote_download") == "true"
         instagramUrl = arguments?.getString("instagram_url")
+        updateTest = arguments?.getString("update_test")
+        qaProxy = arguments?.getString("qa_proxy")
         recovery = arguments?.getString("recovery")?.takeIf { it == "prepare" || it == "verify" }
         start()
     }
 
     override fun onStart() {
-        if (mediaPicker || engineStartup || navigation || tasks || library || player || works || integration || serviceCommands || releaseUi || remoteDownload || recovery != null || instagramUrl != null) {
+        if (mediaPicker || engineStartup || navigation || tasks || library || player || works || integration || serviceCommands || releaseUi || remoteDownload || recovery != null || instagramUrl != null || updateTest != null) {
             val report = Bundle()
             try {
                 val result = when {
+                    updateTest != null -> UpdateSmokeTest.run(this, checkNotNull(updateTest), qaProxy)
                     mediaPicker -> MediaPickerSmokeTest.run(this)
                     engineStartup -> EngineStartupSmokeTest.run(this)
                     releaseUi -> ReleaseUiSmokeTest.run(this)

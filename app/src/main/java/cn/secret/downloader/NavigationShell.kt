@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Parcelable
 import android.util.SparseArray
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
@@ -59,6 +60,7 @@ internal class NavigationShell(
     private val pendingScroll = mutableMapOf<ScrollView, Int>()
     private val taskIds = mutableMapOf<View, String?>()
     private val animations = mutableListOf<SpringAnimation>()
+    private var toTop: ValueAnimator? = null
     private data class SharedElement(val image: ImageView, val bitmap: Bitmap, val target: View)
     private val sharedElements = mutableListOf<SharedElement>()
     private data class PendingTransition(val observer: ViewTreeObserver, val listener: ViewTreeObserver.OnPreDrawListener,
@@ -110,13 +112,13 @@ internal class NavigationShell(
     }
 
     private fun applyInsets() {
-        bar.setBottomInset(bottomInset)
+        bar.setBottomInset(bottomInset, leftInset, rightInset)
         val keyboard = imeInset > bottomInset
         bar.visibility = if (stack.isEmpty() && !keyboard) VISIBLE else GONE
         tabs.forEach { page ->
             if (page is android.view.ViewGroup) page.clipToPadding = false
             page.setPadding(leftInset, topInset, rightInset,
-                maxOf(imeInset, theme.dp(56) + bottomInset))
+                maxOf(imeInset, theme.dp(UiTheme.TAB_HEIGHT) + bottomInset))
         }
         stack.forEach { (_, page) ->
             // Secondary content scrolls below the status mask and above the navigation gesture area.
@@ -145,6 +147,8 @@ internal class NavigationShell(
     fun updateBadges(downloads: Int, conversions: Int) = bar.setBadges(downloads, conversions)
 
     private fun stopAnimations() {
+        toTop?.cancel()
+        toTop = null
         animations.forEach { it.cancel() }
         animations.clear()
         pendingTransitions.forEach {
@@ -334,9 +338,24 @@ internal class NavigationShell(
         sharedElements.clear()
     }
 
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) toTop?.cancel()
+        return super.dispatchTouchEvent(event)
+    }
+
     private fun scrollToTop(page: View) {
+        toTop?.cancel()
         when (page) {
-            is ScrollView -> page.smoothScrollTo(0, 0)
+            is ScrollView -> {
+                // A pending ScrollView fling can keep scrolling the hidden page after a
+                // new route opens. Own the animation so a tap or navigation cancels it.
+                if (page.scrollY == 0 || !motionEnabled()) page.scrollTo(0, 0)
+                else toTop = ValueAnimator.ofInt(page.scrollY, 0).apply {
+                    duration = 230L
+                    addUpdateListener { page.scrollTo(0, it.animatedValue as Int) }
+                    start()
+                }
+            }
             is VideoLibraryView -> page.scrollToTop()
             is ConversionLibraryView -> page.scrollToTop()
         }

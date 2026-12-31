@@ -35,7 +35,15 @@ object NavigationSmokeTest {
                 if (main(condition)) return
                 SystemClock.sleep(32)
             } while (SystemClock.uptimeMillis() < deadline)
-            error("Timed out: $description")
+            val state = main {
+                val root = activity.window.decorView
+                val home = find(root, "tab_download")
+                val tabs = find(root, "bottom_tabs")
+                val overlays = find(root, "secondary_pages") as? ViewGroup
+                "homeShown=${home?.isShown} y=${home?.scrollY} bar=${tabs?.isShown} " +
+                    "focus=${root.findFocus()?.javaClass?.simpleName} overlay=${overlays?.childCount}"
+            }
+            error("Timed out: $description ($state)")
         }
 
         fun tagged(tag: String): View = checkNotNull(find(activity.window.decorView, tag)) {
@@ -73,8 +81,8 @@ object NavigationSmokeTest {
 
         fun returnToTab(index: Int, y: Int, systemBack: Boolean = false) {
             if (systemBack) instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK) else click("route_back")
-            await("return to tab $index") {
-                    tagged("bottom_tabs").isShown && page(index).isShown && (index != 0 || page(index).scrollY == y)
+            await("return to tab $index at $y") {
+                tagged("bottom_tabs").isShown && page(index).isShown && (index != 0 || page(index).scrollY == y)
             }
         }
 

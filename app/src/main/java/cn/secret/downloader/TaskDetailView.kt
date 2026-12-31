@@ -51,6 +51,9 @@ internal class TaskDetailView(
     private val state = text("", 12f, true)
     private val error = card().apply { background = theme.shape(theme.errorSoft); visibility = GONE }
     private val errorMessage = text("", 15f).apply { setTextColor(theme.error) }
+    private val openOriginal = button("打开 Instagram 原帖") {
+        InstagramMedia.originalUrl(current?.sourceUrl)?.let { context.openInstagramOriginal(it) }
+    }.apply { visibility = GONE }
     private val progressCard = card()
     private val previewCard = card().apply { tag = "task_media_preview"; visibility = GONE }
     private val previewTiles = mutableListOf<ImageView>()
@@ -101,6 +104,7 @@ internal class TaskDetailView(
             })
         }, gap())
         error.addView(errorMessage)
+        error.addView(openOriginal, gap())
         error.addView(button("展开日志  ›") { showLogs() }, gap())
         body.addView(error, gap())
         progressCard.addView(percent, LinearLayout.LayoutParams(-1, dp(74)))
@@ -212,6 +216,8 @@ internal class TaskDetailView(
         errorMessage.setTextIfChanged(task.errorMessage ?: "任务未能完成，请重试。")
         if (previous?.status != task.status) {
             error.visibility = if (task.status == TaskStatus.FAILED) VISIBLE else GONE
+            openOriginal.visibility = if (task.status == TaskStatus.FAILED && task.type == TaskType.DOWNLOAD &&
+                InstagramMedia.originalUrl(task.sourceUrl) != null) VISIBLE else GONE
             progressCard.background = theme.shape(if (task.status == TaskStatus.COMPLETED) theme.successSoft else theme.surface)
             rebuildActions(task)
             if (previous != null) UiMotion.enter(progressCard, 0)

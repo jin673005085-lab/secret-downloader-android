@@ -9,6 +9,7 @@
 | AndroidX Media3 ExoPlayer / UI | 1.11.1 | Apache-2.0；[源码](https://github.com/androidx/media/tree/1.11.1)、[许可](licenses/Apache-2.0.txt) |
 | AndroidX RecyclerView / DynamicAnimation / ExifInterface | 1.4.0 / 1.1.0 / 1.4.2 | Apache-2.0；[AndroidX 源码](https://android.googlesource.com/platform/frameworks/support/) |
 | Kotlin 标准库 | 2.2.21 | Apache-2.0；[源码](https://github.com/JetBrains/kotlin/tree/v2.2.21) |
+| ZXing Core | 3.4.1 | Apache-2.0，[源码](https://github.com/zxing/zxing/tree/zxing-3.4.1/core)、[许可](licenses/Apache-2.0.txt) |
 | Gradle Wrapper | 8.13 | Apache-2.0；[源码](https://github.com/gradle/gradle/tree/v8.13.0) |
 | youtubedl-android library / common / ffmpeg / aria2c | 0.18.1 | 四个 Maven 模块均声明 GPL-3.0；[固定源码提交](https://github.com/yausername/youtubedl-android/tree/d725d5c9a18c3a99a13ee0308bf78275dc310760)、[许可](https://github.com/yausername/youtubedl-android/blob/d725d5c9a18c3a99a13ee0308bf78275dc310760/LICENSE) |
 
@@ -16,7 +17,7 @@ AndroidX 等组件的传递依赖由 Gradle 解析；完整列表可用 `./gradl
 
 ## 下载与转换引擎
 
-- **yt-dlp 2026.10.26**：`app/src/main/res/raw/ytdlp`，官方 Python ZIP 可执行文件；[源码提交 c91f8de](https://github.com/yt-dlp/yt-dlp/tree/c91f8de0bfb3577894abad716eaaa01659e6bd14)、[发行文件](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.10.26)、[Unlicense](licenses/yt-dlp-Unlicense.txt)。SHA-256：`e51e69e89489f199530f13d32a4342da3ddb2cf34842f364603a066db05afbf3`。其中包含 **yt-dlp EJS 0.8.0**，[源码与许可](https://github.com/yt-dlp/ejs/tree/0.8.0)，同为 Unlicense。
+- **yt-dlp 2026.12.12** 使用 `app/src/main/res/raw/ytdlp` 中的官方 Python ZIP 可执行文件。[源码提交 0a04679](https://github.com/yt-dlp/yt-dlp/tree/0a046790f7f0bbf3b8e8e5d518ed3e1d4f7beb2e)、[发行文件](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12)、[Unlicense](licenses/yt-dlp-Unlicense.txt)。SHA-256 为 `64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf`。其中包含 **yt-dlp EJS 0.9.0**，[源码与许可](https://github.com/yt-dlp/ejs/tree/0.9.0)，同为 Unlicense。
 - **FFmpeg 7.1.4**：来自固定的 `ffmpeg:0.18.1` Android AAR，实际构建启用了 GPL 与 version3，含 x264 / x265 支持；[FFmpeg 对应源码](https://ffmpeg.org/releases/ffmpeg-7.1.4.tar.xz)、[GPLv3](LICENSE)、[官方版权与许可说明](https://ffmpeg.org/legal.html)。
 - **aria2 1.37.0**：来自 `aria2c:0.18.1`；[上游源码](https://github.com/aria2/aria2/tree/release-1.37.0)、[GPL-2.0-or-later 许可](licenses/aria2-COPYING.txt)，Android 封装模块采用 GPL-3.0。
 - **CPython 3.12.11**：来自 `library:0.18.1`；[对应源码](https://github.com/python/cpython/tree/v3.12.11)、[PSF 与历史许可全文](licenses/CPython-LICENSE.txt)。

@@ -29,12 +29,20 @@ import android.widget.TextView
 import android.widget.Toast
 import java.util.Locale
 
-private const val PICK_INSTAGRAM_COOKIES = 740
+internal fun Context.openInstagramOriginal(url: String) {
+    try {
+        startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+    } catch (_: android.content.ActivityNotFoundException) {
+        Toast.makeText(this, "未找到可打开 Instagram 原帖的应用", Toast.LENGTH_LONG).show()
+    }
+}
 
 class MainActivity : Activity() {
+    private companion object { const val PICK_LINK_PLUGIN = 6203 }
     private lateinit var navigation: NavigationShell
     private lateinit var input: EditText
     private lateinit var theme: UiTheme
+    private lateinit var accounts: AccountPanel
     private lateinit var repository: TaskRepository
     private lateinit var mediaRepository: MediaRepository
     private lateinit var currentTasks: LinearLayout
@@ -44,11 +52,13 @@ class MainActivity : Activity() {
     private var tasksSubscription: java.io.Closeable? = null
     private var mediaDialog: AlertDialog? = null
     private var previewJob: DownloadJob? = null
-    private val taskRows = linkedMapOf<String, Triple<TextView, TextView, JellyProgressBar>>()
+    private class HomeTaskRow(val title: TextView, val status: TextView, val progress: JellyProgressBar, val percent: RollingPercentView)
+    private val taskRows = linkedMapOf<String, HomeTaskRow>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         theme = UiTheme(this)
+        accounts = AccountPanel(this, theme)
         val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
@@ -98,117 +108,148 @@ class MainActivity : Activity() {
 
     private fun buildDownloadPage(): ScrollView {
         val layout = pageContent()
-        layout.addView(pageHeader("下载仪表盘"))
-
-        val hero = card()
-        hero.addView(pill("下载与转换 · 实时任务进度", theme.primaryText, theme.primarySoft),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        hero.addView(row().apply {
-            gravity = Gravity.TOP
-            addView(LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(label("从一个链接开始", UiTheme.HEADING, true))
-                addView(label("粘贴链接，或接收分享文字", UiTheme.LABEL), smallSpaced())
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                addView(ImageButton(this@MainActivity).apply {
-                    setImageResource(R.drawable.ic_download)
-                    background = theme.control(theme.primary, UiTheme.PILL_RADIUS)
-                    backgroundTintList = null
-                    contentDescription = "开始下载"
-                    elevation = dp(UiTheme.ACTION_ELEVATION).toFloat()
-                    setOnClickListener { UiMotion.haptic(this); submit(input.text.toString()) }
-                    UiMotion.press(this)
-                }, LinearLayout.LayoutParams(dp(UiTheme.PRIMARY_ACTION), dp(UiTheme.PRIMARY_ACTION)))
-                addView(label("开始下载", UiTheme.LABEL).apply {
-                    setTextColor(theme.primaryText)
-                    gravity = Gravity.CENTER
-                }, smallSpaced())
-            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(UiTheme.SMALL_GAP)
-            })
-        }, spaced())
-        input = EditText(this).apply {
-            id = R.id.share_input
-            hint = "粘贴图片、视频链接或整段分享文字…"
-            minLines = 3
-            maxLines = 6
-            gravity = Gravity.TOP or Gravity.START
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            textSize = UiTheme.BODY
-            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-            setTextColor(theme.text)
-            setHintTextColor(theme.secondary)
-            background = theme.shape(theme.muted, UiTheme.CONTROL_RADIUS)
-            val padding = dp(UiTheme.CONTROL_PADDING)
-            setPaddingRelative(padding, padding, padding + dp(UiTheme.TOUCH_TARGET), padding)
-            contentDescription = "下载链接或分享文字"
-        }
-        hero.addView(FrameLayout(this).apply {
-            addView(input, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        layout.addView(row().apply {
+            addView(label("下载", UiTheme.TITLE, true), LinearLayout.LayoutParams(0, -2, 1f))
             addView(ImageButton(this@MainActivity).apply {
-                setImageResource(R.drawable.ic_close)
-                background = theme.control(theme.muted, UiTheme.PILL_RADIUS)
+                tag = "open_SETTINGS"
+                setImageResource(R.drawable.ic_settings)
+                background = theme.control(theme.surface, UiTheme.PILL_RADIUS)
                 backgroundTintList = null
-                contentDescription = "清空链接输入"
-                setOnClickListener {
-                    UiMotion.haptic(this)
-                    input.text.clear()
-                    input.error = null
-                }
+                contentDescription = "自定义下载设置"
+                setOnClickListener { UiMotion.haptic(this); openRoute(ScreenRoute.SETTINGS) }
+                theme.lift(this, 2)
                 UiMotion.press(this)
-            }, FrameLayout.LayoutParams(dp(UiTheme.TOUCH_TARGET), dp(UiTheme.TOUCH_TARGET), Gravity.TOP or Gravity.END).apply {
-                marginEnd = dp(UiTheme.SMALL_GAP)
-                topMargin = dp(UiTheme.SMALL_GAP)
-            })
-        }, spaced())
-        layout.addView(hero, spaced())
+            }, LinearLayout.LayoutParams(dp(UiTheme.TOUCH_TARGET), dp(UiTheme.TOUCH_TARGET)))
+        })
+        layout.addView(linkCard(), spaced())
 
         val status = card()
-        status.addView(row().apply {
-            addView(label("当前任务", UiTheme.BODY, true), LinearLayout.LayoutParams(0, -2, 1f))
-            addView(routeButton("全部任务  ›", ScreenRoute.TASK_CENTER).apply {
+        status.addView(section("当前任务", R.drawable.ic_tasks, R.color.ui_tile_tasks).apply {
+            addView(routeButton("全部任务", ScreenRoute.TASK_CENTER).apply {
                 tag = "open_task_center"
-                setPadding(dp(12), dp(6), dp(12), dp(6))
+                textSize = UiTheme.LABEL
+                background = theme.control(theme.surface)
+                setPadding(dp(8), 0, 0, 0)
+                val arrow = getDrawable(R.drawable.ic_chevron)!!.mutate()
+                arrow.setTint(theme.primaryText)
+                arrow.setBounds(0, 0, dp(15), dp(15))
+                setCompoundDrawablesRelative(null, null, arrow, null)
+                compoundDrawablePadding = dp(2)
             })
         })
         currentTasks = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        status.addView(currentTasks, spaced())
+        status.addView(currentTasks, smallSpaced())
         layout.addView(status, spaced())
 
         val storage = card()
-        storage.addView(label("本机存储", UiTheme.BODY, true))
+        storageDetail = label("", UiTheme.LABEL).apply { tag = "storage_used" }
+        storage.addView(section("本机存储", R.drawable.ic_drive, R.color.ui_tile_storage).apply {
+            addView(storageDetail)
+        })
         storage.addView(row().apply {
-            storageNumber = label("—", UiTheme.NUMBER, true)
+            storageNumber = label("—", 32f, true).apply {
+                tag = "storage_available"
+                fontFeatureSettings = "tnum"
+                letterSpacing = -.025f
+            }
             addView(storageNumber)
-            addView(label("GB 可用", UiTheme.LABEL), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(UiTheme.SMALL_GAP) })
+            addView(label("GB 可用", UiTheme.LABEL), LinearLayout.LayoutParams(-2, -2).apply {
+                marginStart = dp(6)
+            })
         }, smallSpaced())
-        storageFill = JellyProgressBar(this, theme, 6)
-        storage.addView(storageFill, LinearLayout.LayoutParams(-1, dp(16)).apply { topMargin = dp(10) })
-        storageDetail = label("", UiTheme.LABEL)
-        storage.addView(storageDetail, smallSpaced())
+        storageFill = JellyProgressBar(this, theme, 6, animateSweep = false)
+        storage.addView(storageFill, LinearLayout.LayoutParams(-1, dp(14)).apply { topMargin = dp(2) })
+        storage.addView(row().apply {
+            addView(theme.icon(R.drawable.ic_folder), LinearLayout.LayoutParams(dp(17), dp(17)).apply {
+                marginEnd = dp(6)
+            })
+            addView(label("保存到 ${MediaPublisher.DISPLAY_PATH}", UiTheme.LABEL).apply { setTextIsSelectable(true) })
+        }, smallSpaced())
         layout.addView(storage, spaced())
-        layout.addView(label("保存到 ${MediaPublisher.DISPLAY_PATH}", UiTheme.LABEL).apply { setTextIsSelectable(true) }, spaced())
         return scrollPage(layout, "tab_download")
     }
 
-    private fun pageHeader(title: String) = row().apply {
-        addView(LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(label("不能说的秘密", UiTheme.LABEL))
-            addView(label(title, UiTheme.TITLE, true))
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        addView(ImageButton(this@MainActivity).apply {
-            tag = "open_SETTINGS"
-            setImageResource(R.drawable.ic_settings)
-            background = theme.control(theme.surface, UiTheme.PILL_RADIUS)
+    private fun section(title: String, symbol: Int, color: Int) = row().apply {
+        addView(theme.tile(symbol, getColor(color)))
+        addView(label(title, 17f, true), LinearLayout.LayoutParams(0, -2, 1f))
+    }
+
+    private fun linkCard(): LinearLayout {
+        val hero = card()
+        val source = pill("", theme.primaryText, theme.primarySoft).apply {
+            tag = "link_source"
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        hero.addView(section("添加链接", R.drawable.ic_link, R.color.ui_primary).apply { addView(source) })
+        input = EditText(this).apply {
+            id = R.id.share_input
+            hint = "粘贴图片或视频链接，也支持整段分享文字"
+            minLines = 3
+            maxLines = 6
+            gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            textSize = UiTheme.BODY
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setTextColor(theme.text)
+            setHintTextColor(theme.secondary)
+            background = theme.control(theme.muted)
+            val pad = dp(UiTheme.CONTROL_PADDING)
+            setPaddingRelative(pad, pad, dp(UiTheme.TOUCH_TARGET), pad)
+            contentDescription = "下载链接或分享文字"
+        }
+        val clear = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_close)
+            background = theme.control(android.graphics.Color.TRANSPARENT, UiTheme.PILL_RADIUS)
             backgroundTintList = null
-            contentDescription = "自定义下载设置"
-            setOnClickListener { UiMotion.haptic(this); openRoute(ScreenRoute.SETTINGS) }
+            contentDescription = "清空链接输入"
+            visibility = View.GONE
+            setOnClickListener { UiMotion.haptic(this); input.text.clear() }
             UiMotion.press(this)
-        }, LinearLayout.LayoutParams(dp(UiTheme.TOUCH_TARGET), dp(UiTheme.TOUCH_TARGET)))
+        }
+        val recognize = Runnable {
+            val platform = linkSource(input.text)
+            source.visibility = if (platform == null) View.GONE else View.VISIBLE
+            UiMotion.replace(source, platform.orEmpty())
+        }
+        input.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(value: android.text.Editable?) {
+                if (input.error != null) input.error = null
+                clear.visibility = if (value.isNullOrEmpty()) View.GONE else View.VISIBLE
+                input.removeCallbacks(recognize)
+                if (value.isNullOrBlank()) source.visibility = View.GONE else input.postDelayed(recognize, 130)
+            }
+        })
+        hero.addView(FrameLayout(this).apply {
+            addView(input, FrameLayout.LayoutParams(-1, -2))
+            addView(clear, FrameLayout.LayoutParams(dp(UiTheme.TOUCH_TARGET), dp(UiTheme.TOUCH_TARGET),
+                Gravity.TOP or Gravity.END))
+        }, spaced())
+        hero.addView(row().apply {
+            addView(theme.action(this@MainActivity, "粘贴", R.drawable.ic_paste, theme.primarySoft, theme.primaryText) {
+                pasteLink()
+            }.apply { tag = "paste_link" }, LinearLayout.LayoutParams(0, -2, .37f).apply { marginEnd = dp(10) })
+            addView(theme.action(this@MainActivity, "开始下载", R.drawable.ic_download, theme.primary, theme.onPrimary) {
+                submit(input.text.toString())
+            }.apply { tag = "start_download" }, LinearLayout.LayoutParams(0, -2, .63f))
+        }, spaced())
+        return hero
+    }
+
+    private fun pasteLink() {
+        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+        val item = runCatching { clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0) }.getOrNull()
+        val text = item?.text?.toString() ?: item?.uri?.takeIf { it.scheme in listOf("http", "https") }?.toString()
+        if (text.isNullOrBlank()) {
+            toast("剪贴板中没有可粘贴的文字")
+            return
+        }
+        input.setText(text)
+        input.setSelection(input.length())
     }
 
     private fun buildConversionPage(): View = ConversionLibraryView(this, theme, mediaRepository, repository,
@@ -332,33 +373,63 @@ class MainActivity : Activity() {
         if (taskRows.keys.toList() != preview.map { it.id } || currentTasks.childCount == 0) {
             currentTasks.removeAllViews()
             taskRows.clear()
-            if (preview.isEmpty()) currentTasks.addView(label("粘贴链接或分享文字，即可添加任务。", UiTheme.BODY))
-            preview.forEach { task ->
+            if (preview.isEmpty()) currentTasks.addView(row().apply {
+                gravity = Gravity.CENTER
+                background = theme.shape(theme.muted, UiTheme.CONTROL_RADIUS)
+                setPadding(dp(12), dp(16), dp(12), dp(16))
+                addView(theme.icon(R.drawable.ic_inbox), LinearLayout.LayoutParams(dp(21), dp(21)).apply {
+                    marginEnd = dp(8)
+                })
+                addView(label("暂无进行中的任务", UiTheme.LABEL))
+            })
+            preview.forEachIndexed { index, task ->
                 val title = label(task.title, UiTheme.BODY, true).apply {
-                    maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
                 }
-                val status = label("", UiTheme.LABEL)
-                val progress = JellyProgressBar(this, theme, 6).apply { tag = "task_progress_${task.id}" }
-                currentTasks.addView(LinearLayout(this).apply {
+                val status = label("", UiTheme.LABEL).apply {
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }
+                val percent = RollingPercentView(this, theme, compact = true)
+                val progress = JellyProgressBar(this, theme, 5).apply { tag = "task_progress_${task.id}" }
+                val item = LinearLayout(this).apply {
                     tag = "home_task_${task.id}"
                     orientation = LinearLayout.VERTICAL
-                    setPadding(0, dp(8), 0, dp(8))
+                    background = theme.control(theme.muted)
+                    setPadding(dp(13), dp(12), dp(13), dp(12))
                     isFocusable = true
-                    setOnClickListener { repository.get(task.id)?.let(::openTask) }
+                    setOnClickListener { UiMotion.haptic(this); repository.get(task.id)?.let(::openTask) }
                     UiMotion.press(this)
-                    addView(title)
-                    addView(status, smallSpaced())
-                    addView(progress, LinearLayout.LayoutParams(-1, dp(16)))
+                    addView(row().apply {
+                        addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+                        addView(percent)
+                    })
+                    addView(progress, LinearLayout.LayoutParams(-1, dp(16)).apply {
+                        setMargins(-dp(3), dp(3), -dp(3), dp(3))
+                    })
+                    addView(status)
+                }
+                currentTasks.addView(item, LinearLayout.LayoutParams(-1, -2).apply {
+                    if (index > 0) topMargin = dp(UiTheme.SMALL_GAP)
                 })
-                taskRows[task.id] = Triple(title, status, progress)
+                taskRows[task.id] = HomeTaskRow(title, status, progress, percent)
             }
         }
         preview.forEach { task ->
-            taskRows[task.id]?.let { (title, status, progress) ->
-                if (title.text.toString() != task.title) title.text = task.title
-                val summary = TaskUi.summary(task)
-                if (status.text.toString() != summary) status.text = summary
-                progress.bind(task)
+            taskRows[task.id]?.let { item ->
+                if (item.title.text.toString() != task.title) item.title.text = task.title
+                val summary = if (task.status == TaskStatus.PAUSED && task.progress != null) {
+                    TaskUi.statusLabel(task)
+                } else TaskUi.summary(task)
+                if (item.status.text.toString() != summary) item.status.text = summary
+                item.status.setTextColor(when (task.status) {
+                    TaskStatus.FAILED, TaskStatus.INTERRUPTED, TaskStatus.PAUSED -> TaskUi.color(task, theme)
+                    else -> theme.secondary
+                })
+                item.percent.visibility = if (task.progress == null) View.GONE else View.VISIBLE
+                item.percent.bind(task)
+                item.progress.bind(task)
             }
         }
     }
@@ -431,7 +502,10 @@ class MainActivity : Activity() {
                 (selectedVideo.width.toFloat() / selectedVideo.height.coerceAtLeast(1)).coerceIn(.75f, 16f / 9)).toInt()).apply { topMargin = dp(14) })
         }
         val content = card()
-        if (route == ScreenRoute.SETTINGS) buildSettings(content) else {
+        if (route == ScreenRoute.SETTINGS) {
+            body.addView(card().also(accounts::bind), spaced())
+            buildSettings(content)
+        } else {
             if (selectedVideo != null) content.addView(label("已选择：${selectedVideo.title}", UiTheme.BODY, true), smallSpaced())
             content.addView(pill("即将开放", theme.primaryText, theme.primarySoft))
             content.addView(label(route.title, UiTheme.HEADING, true), spaced())
@@ -461,7 +535,13 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
+    override fun onResume() {
+        super.onResume()
+        accounts.resume()
+    }
+
     override fun onPause() {
+        accounts.pause()
         navigation.activeWorkViewer()?.stopForBackground()
         val player = navigation.activePlaybackPage()?.player
         if ((Build.VERSION.SDK_INT < 26 || !isInPictureInPictureMode) && player?.isEnteringPictureInPicture != true) {
@@ -471,6 +551,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        accounts.close()
         mediaDialog?.dismiss()
         previewJob?.let { job -> Thread(job::cancel, "cancel-media-preview").start() }
         previewJob = null
@@ -480,17 +561,9 @@ class MainActivity : Activity() {
 
     @Deprecated("The native document picker returns through this Activity callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == PICK_INSTAGRAM_COOKIES) {
-            if (resultCode == RESULT_OK) data?.data?.let { uri ->
-                Thread {
-                    val result = runCatching { InstagramCookies.import(applicationContext, uri) }
-                    runOnUiThread {
-                        if (!isDestroyed) toast(result.fold({ "已导入 Instagram Cookie" }, {
-                            if (it is IllegalArgumentException) it.message.orEmpty() else "无法导入 Instagram Cookie 文件"
-                        }))
-                    }
-                }.start()
-            }
+        if (accounts.result(requestCode, resultCode, data)) return
+        if (requestCode == PICK_LINK_PLUGIN) {
+            if (resultCode == RESULT_OK) data?.data?.let(::importLinkPlugin)
             return
         }
         if (navigation.activeCreator()?.onActivityResult(requestCode, resultCode, data) == true) return
@@ -552,13 +625,13 @@ class MainActivity : Activity() {
     }
 
     private fun submit(text: String) {
-        val parsed = try { InputParser.parse(text) } catch (error: IllegalArgumentException) {
+        val parsed = try { LinkPlugins.parse(this, text) } catch (error: IllegalArgumentException) {
             input.error = error.message
             toast(error.message ?: "没有找到可下载的链接")
             return
         }
         input.error = null
-        if (parsed.platform !in setOf(Platform.DOUYIN, Platform.TWITTER, Platform.INSTAGRAM)) {
+        if (parsed.platform !in setOf(Platform.DOUYIN, Platform.TWITTER, Platform.INSTAGRAM, Platform.PLUGIN)) {
             enqueueDownload(parsed)
             return
         }
@@ -588,16 +661,22 @@ class MainActivity : Activity() {
                 progress.dismiss()
                 result.fold(onSuccess = { items ->
                     val only = items.singleOrNull()
-                    if (only != null && only.kind == "视频") enqueueDownload(parsed, listOf(only.selectionKey))
-                    else showMediaPicker(items) { selection -> enqueueDownload(parsed, selection) }
+                    if (parsed.platform in setOf(Platform.DOUYIN, Platform.TWITTER) && only?.kind == "视频") {
+                        enqueueDownload(parsed, listOf(only.selectionKey))
+                    } else showMediaPicker(items) { selection ->
+                        val preview = if (parsed.platform == Platform.INSTAGRAM) selectMedia(items, selection) else null
+                        enqueueDownload(parsed, selection, preview)
+                    }
                 }, onFailure = { error ->
                     val reason = error.message.orEmpty().ifBlank { "请检查网络和链接是否可公开访问" }.take(500)
                     val dialog = AlertDialog.Builder(this).setTitle("解析失败").setMessage(reason)
                         .setNegativeButton("关闭", null)
+                    InstagramMedia.originalUrl(parsed.url)?.let { original ->
+                        dialog.setPositiveButton("打开 Instagram 原帖") { _, _ -> openInstagramOriginal(original) }
+                    }
                     if (parsed.platform == Platform.TWITTER && error !is IllegalArgumentException &&
                         !java.net.URI(parsed.url).host.equals("pbs.twimg.com", true)) {
-                        dialog.setMessage("$reason\n\n直接下载将沿用原流程，不支持勾选。")
-                            .setPositiveButton("直接下载") { _, _ -> enqueueDownload(parsed) }
+                        dialog.setPositiveButton("重新解析") { _, _ -> submit(parsed.url) }
                     }
                     mediaDialog = dialog.show()
                 })
@@ -608,9 +687,9 @@ class MainActivity : Activity() {
     internal fun showMediaPicker(items: List<MediaSource>, onSelected: (List<String>) -> Unit): AlertDialog =
         MediaPicker(this, theme).show(items, onSelected).also { mediaDialog = it }
 
-    private fun enqueueDownload(parsed: ParsedInput, selection: List<String>? = null) {
+    private fun enqueueDownload(parsed: ParsedInput, selection: List<String>? = null, instagramPreview: List<MediaSource>? = null) {
         val params = JSONObject().apply { if (selection != null) put("mediaSelection", JSONArray(selection)) }
-        val task = repository.create(TaskType.DOWNLOAD, "${parsed.platform.name} 链接下载", parsed.url, params.toString())
+        val task = repository.create(TaskType.DOWNLOAD, "${parsed.platform.name} 链接下载", parsed.url, params.toString(), instagramPreview)
         openTask(task)
         requestNotificationPermission()
     }
@@ -622,7 +701,7 @@ class MainActivity : Activity() {
 
     private fun buildSettings(body: LinearLayout) {
         val current = DownloadSettings.load(this)
-        body.addView(label("下载规格", UiTheme.BODY, true), spaced())
+        body.addView(section("下载规格", R.drawable.ic_settings, R.color.ui_tile_quality))
         val quality = Spinner(this).apply {
             id = R.id.setting_quality
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, DownloadSettings.QUALITY_LABELS)
@@ -630,10 +709,20 @@ class MainActivity : Activity() {
             contentDescription = "下载规格"
             minimumHeight = dp(UiTheme.TOUCH_TARGET)
         }
-        body.addView(quality)
-        body.addView(label("按所选规格上限下载；不足时使用可用最高规格。", UiTheme.LABEL), spaced())
-        val threadLabel = label("下载线程数：${current.threads}", UiTheme.BODY)
-        body.addView(threadLabel, spaced())
+        body.addView(FrameLayout(this).apply {
+            background = theme.shape(theme.muted, UiTheme.CONTROL_RADIUS)
+            addView(quality, FrameLayout.LayoutParams(-1, -2))
+        }, spaced())
+        body.addView(label("优先下载所选画质，最高不超过可用规格。", UiTheme.LABEL), smallSpaced())
+        val threadLabel = pill(current.threads.toString(), theme.primaryText, theme.primarySoft).apply {
+            minWidth = dp(42)
+            gravity = Gravity.CENTER
+            fontFeatureSettings = "tnum"
+        }
+        body.addView(row().apply {
+            addView(label("下载线程数", UiTheme.BODY, true), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(threadLabel)
+        }, spaced())
         val threads = SeekBar(this).apply {
             id = R.id.setting_threads
             max = 15
@@ -642,31 +731,78 @@ class MainActivity : Activity() {
             minimumHeight = dp(UiTheme.TOUCH_TARGET)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    threadLabel.text = "下载线程数：${progress + 1}"
+                    UiMotion.replace(threadLabel, (progress + 1).toString())
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
                 override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
             })
         }
         body.addView(threads)
+        body.addView(label("X 和 YouTube 代理（可选）", UiTheme.BODY, true), smallSpaced())
+        val proxy = EditText(this).apply {
+            tag = "media_proxy"
+            contentDescription = "X 和 YouTube 代理"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            hint = "http://主机:端口"
+            setText(current.mediaProxy.orEmpty())
+            textSize = UiTheme.BODY
+            background = theme.control(theme.muted)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setTextColor(theme.primaryText)
+            setHintTextColor(theme.secondary)
+            minimumHeight = dp(UiTheme.TOUCH_TARGET)
+        }
+        body.addView(proxy, smallSpaced())
+        body.addView(label("留空跟随系统网络。只使用你信任且手机可访问的 HTTP 代理。127.0.0.1 指手机本机。", UiTheme.LABEL), smallSpaced())
         body.addView(actionButton("保存设置") {
-            DownloadSettings(DownloadSettings.QUALITIES[quality.selectedItemPosition], threads.progress + 1).save(this)
-            toast("设置已保存，下次下载生效")
+            val address = try { DownloadSettings.normalizeProxy(proxy.text.toString()) }
+            catch (error: IllegalArgumentException) {
+                proxy.error = error.message
+                proxy.requestFocus()
+                return@actionButton
+            }
+            DownloadSettings(DownloadSettings.QUALITIES[quality.selectedItemPosition], threads.progress + 1, address).save(this)
             navigation.back()
+            notice(theme, "设置已保存，下次下载生效", success = true)
+        }.apply {
+            background = theme.control(theme.primary)
+            setTextColor(theme.onPrimary)
         }, spaced())
-        body.addView(label("Instagram 登录 Cookie", UiTheme.BODY, true), spaced())
-        body.addView(label("可选。选择自己账号导出的 Netscape 格式 Cookie 文件。", UiTheme.LABEL))
-        body.addView(actionButton("导入 Instagram Cookie") {
-            @Suppress("DEPRECATION")
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("*/*"), PICK_INSTAGRAM_COOKIES)
+        body.addView(actionButton("导入解析插件") {
+            val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            runCatching { startActivityForResult(picker, PICK_LINK_PLUGIN) }
+                .onFailure { toast("无法打开系统文件选择器") }
+        }.apply {
+            background = theme.control(theme.muted)
+            setTextColor(theme.text)
         }, smallSpaced())
-        body.addView(actionButton("清除 Instagram Cookie") {
-            Thread {
-                InstagramCookies.clear(applicationContext)
-                runOnUiThread { if (!isDestroyed) toast("已清除 Instagram Cookie") }
-            }.start()
-        }, smallSpaced())
+    }
+
+    private fun importLinkPlugin(uri: android.net.Uri) {
+        Thread({
+            val result = runCatching {
+                val text = contentResolver.openInputStream(uri)?.use(LinkPlugins::readConfig)
+                    ?: throw IllegalArgumentException("无法读取插件文件")
+                LinkPlugins.decodeConfig(text) to text
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onFailure { toast(it.message ?: "插件导入失败") }.onSuccess { (rule, text) ->
+                    val target = rule.endpoint?.host?.let { "解析时会将匹配的链接发送至 $it。" }
+                        ?: "解析时会读取链接中的 JSON。"
+                    AlertDialog.Builder(this).setTitle("导入解析插件")
+                        .setMessage("${rule.name}\n${rule.host}${rule.pathPrefix}\n$target 同一域名的规则会被替换。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("导入") { _, _ ->
+                            Thread({
+                                val saved = LinkPlugins.save(applicationContext, rule, text)
+                                runOnUiThread { if (!isDestroyed) toast(if (saved) "已导入 ${rule.name}" else "无法保存插件") }
+                            }, "save-link-plugin").start()
+                        }.show()
+                }
+            }
+        }, "read-link-plugin").start()
     }
 
     private fun updateStorage() {
@@ -674,13 +810,15 @@ class MainActivity : Activity() {
             @Suppress("DEPRECATION")
             val stats = StatFs(Environment.getExternalStorageDirectory().absolutePath)
             val fraction = (1f - stats.availableBytes.toFloat() / stats.totalBytes.coerceAtLeast(1)).coerceIn(0f, 1f)
-            storageNumber.text = String.format(Locale.getDefault(), "%.1f", stats.availableBytes / 1_000_000_000.0)
+            UiMotion.replace(storageNumber, String.format(Locale.getDefault(), "%.1f", stats.availableBytes / 1_000_000_000.0))
             storageFill.setProgress(fraction, TaskStatus.RUNNING, "storage:$fraction")
-            storageDetail.text = "已使用 ${(fraction * 100).toInt()}% · 与公共下载目录共用空间"
+            UiMotion.replace(storageDetail, "已用 ${(fraction * 100).toInt()}%")
+            storageDetail.contentDescription = "${storageDetail.text}，与公共下载目录共用空间"
         } catch (_: IllegalArgumentException) {
             storageNumber.text = "—"
             storageFill.setProgress(0f, TaskStatus.PAUSED, "storage")
-            storageDetail.text = "暂时无法读取存储空间"
+            storageDetail.text = "暂不可用"
+            storageDetail.contentDescription = "暂时无法读取存储空间"
         }
     }
 
@@ -691,8 +829,8 @@ class MainActivity : Activity() {
 
     private fun card() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = theme.shape(theme.surface)
-        elevation = dp(UiTheme.CARD_ELEVATION).toFloat()
+        background = theme.panel()
+        theme.lift(this)
         setPadding(dp(UiTheme.CARD_PADDING), dp(UiTheme.CARD_PADDING), dp(UiTheme.CARD_PADDING), dp(UiTheme.CARD_PADDING))
     }
 
@@ -711,5 +849,5 @@ class MainActivity : Activity() {
     private fun spaced() = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(UiTheme.CARD_GAP) }
     private fun smallSpaced() = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(UiTheme.SMALL_GAP) }
     private fun dp(value: Int) = theme.dp(value)
-    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    private fun toast(message: String) = notice(theme, message)
 }

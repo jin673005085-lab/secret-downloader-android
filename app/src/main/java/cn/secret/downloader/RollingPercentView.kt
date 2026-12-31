@@ -15,17 +15,17 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /** Fixed digit slots roll on the canvas without measuring the surrounding task page again. */
-class RollingPercentView(context: Context, private val theme: UiTheme) : View(context) {
+class RollingPercentView(context: Context, private val theme: UiTheme, private val compact: Boolean = false) : View(context) {
     private val value = ProgressValue()
     private var status = TaskStatus.RUNNING
     private var shown = 0f
     private val numberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = sp(UiTheme.NUMBER)
+        textSize = sp(if (compact) UiTheme.BODY else UiTheme.NUMBER)
         typeface = Typeface.create("sans-serif", Typeface.BOLD)
     }
     private val suffixPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = sp(UiTheme.LABEL)
-        color = theme.secondary
+        textSize = sp(if (compact) 12f else UiTheme.LABEL)
+        color = if (compact) theme.primaryText else theme.secondary
     }
     private val unknownPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = sp(UiTheme.BODY)
@@ -34,8 +34,9 @@ class RollingPercentView(context: Context, private val theme: UiTheme) : View(co
     private val digitWidth = ('0'..'9').maxOf { numberPaint.measureText(it.toString()) }
     private val digitHeight = numberPaint.fontSpacing
     private val numericWidth = digitWidth * 3f
-    private val contentWidth = max(numericWidth + theme.dp(5) + suffixPaint.measureText("%"),
-        unknownPaint.measureText("处理中…"))
+    private val suffixGap = theme.dp(if (compact) 2 else 5)
+    private val contentWidth = max(numericWidth + suffixGap + suffixPaint.measureText("%"),
+        if (compact) 0f else unknownPaint.measureText("处理中…"))
     private val rolling = SpringAnimation(FloatValueHolder(0f)).apply {
         spring = SpringForce(0f).apply { dampingRatio = 1f; stiffness = 350f }
         minimumVisibleChange = 0.01f
@@ -90,6 +91,7 @@ class RollingPercentView(context: Context, private val theme: UiTheme) : View(co
         super.onDraw(canvas)
         val middle = paddingTop + (height - paddingTop - paddingBottom) / 2f
         if (value.value == null) {
+            if (compact) return
             val metrics = unknownPaint.fontMetrics
             canvas.drawText("处理中…", paddingLeft.toFloat(), middle - (metrics.ascent + metrics.descent) / 2f, unknownPaint)
             return
@@ -98,8 +100,9 @@ class RollingPercentView(context: Context, private val theme: UiTheme) : View(co
             TaskStatus.COMPLETED -> theme.success
             TaskStatus.PAUSED, TaskStatus.INTERRUPTED -> theme.warning
             TaskStatus.FAILED -> theme.error
-            else -> theme.text
+            else -> if (compact) theme.primaryText else theme.text
         }
+        if (compact) suffixPaint.color = numberPaint.color
         val metrics = numberPaint.fontMetrics
         val baseline = middle - (metrics.ascent + metrics.descent) / 2f
         val current = floor(shown.coerceIn(0f, 100f)).toInt()
@@ -124,7 +127,7 @@ class RollingPercentView(context: Context, private val theme: UiTheme) : View(co
             }
         }
         canvas.restoreToCount(saved)
-        canvas.drawText("%", paddingLeft + numericWidth + theme.dp(5), baseline, suffixPaint)
+        canvas.drawText("%", paddingLeft + numericWidth + suffixGap, baseline, suffixPaint)
     }
 
     private fun sp(size: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, resources.displayMetrics)

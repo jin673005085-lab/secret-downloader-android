@@ -3,7 +3,7 @@ package cn.secret.downloader
 import java.net.URI
 import java.util.Locale
 
-enum class Platform { DOUYIN, BILIBILI, YOUTUBE, TWITTER, TIKTOK, PORNHUB, INSTAGRAM }
+enum class Platform { DOUYIN, BILIBILI, YOUTUBE, TWITTER, TIKTOK, PORNHUB, INSTAGRAM, PLUGIN }
 
 data class ParsedInput(val url: String, val platform: Platform)
 
@@ -24,12 +24,12 @@ object InputParser {
         ?.takeIf { it.isNotEmpty() }
         ?: throw IllegalArgumentException("没有找到链接，请粘贴完整链接或分享文字")
 
-    fun parse(text: String): ParsedInput {
+    fun parse(text: String, pluginMatches: (URI) -> Boolean = { false }): ParsedInput {
         var error = IllegalArgumentException("没有找到链接，请粘贴完整链接或分享文字")
         for (match in urlPattern.findAll(text)) {
             val url = match.value.trimEnd { it in trailingPunctuation }
             try {
-                return parseUrl(url)
+                return parseUrl(url, pluginMatches)
             } catch (invalid: IllegalArgumentException) {
                 error = invalid
             }
@@ -37,7 +37,7 @@ object InputParser {
         throw error
     }
 
-    private fun parseUrl(url: String): ParsedInput {
+    private fun parseUrl(url: String, pluginMatches: (URI) -> Boolean): ParsedInput {
         val uri = try {
             URI(url)
         } catch (_: Exception) {
@@ -53,7 +53,7 @@ object InputParser {
         }
         val platform = domains.entries.firstOrNull { (_, hosts) ->
             hosts.any { host == it || host.endsWith(".$it") }
-        }?.key ?: throw IllegalArgumentException("暂不支持这个链接，请使用抖音、哔哩哔哩、YouTube、X、TikTok、Pornhub 或 Instagram 链接")
+        }?.key ?: if (pluginMatches(uri)) Platform.PLUGIN else throw IllegalArgumentException("暂不支持这个链接，请使用抖音、哔哩哔哩、YouTube、X、TikTok、Pornhub 或 Instagram 链接")
         return ParsedInput(url, platform)
     }
 }

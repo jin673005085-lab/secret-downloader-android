@@ -24,6 +24,7 @@ object DownloadEngine {
     private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36"
     @Volatile private var initialized = false
     private val active = ConcurrentHashMap<String, DownloadJob>()
+    internal val instagramDownloads = InstagramDownloads()
 
     fun download(
         context: Context,
@@ -46,46 +47,50 @@ object DownloadEngine {
         check(active.putIfAbsent(jobId, job) == null) { "该任务已在执行" }
         try {
         job.addThread(Thread.currentThread())
-        job.emit(EngineProgress(TaskStage.PARSING), force = true)
-        val input = InputParser.parse(text)
+        val input = LinkPlugins.parse(context, text)
+        if (input.platform != Platform.INSTAGRAM) job.emit(EngineProgress(TaskStage.PARSING), force = true)
         check(directory.isDirectory || directory.mkdirs()) { "无法创建下载临时目录" }
         initialize(context, onStatus)
         job.check()
         val result = when (input.platform) {
-            Platform.DOUYIN -> {
+            Platform.DOUYIN, Platform.PLUGIN -> {
                 onStatus("正在解析作品…")
                 val sources = resolveMedia(context, input, settings, job)
                 downloadSources(selectMedia(sources, selection), directory, settings.threads, onStatus, context, job, onOutput)
             }
             Platform.TWITTER -> {
-                onStatus("正在解析图片和视频…")
-                val sources = try {
-                    resolveMedia(context, input, settings, job)
-                } catch (error: Exception) {
-                    job.check()
-                    // An explicit selection must never fall through to a whole-post download.
-                    if (selection != null || error is IllegalArgumentException || URI(input.url).host.equals("pbs.twimg.com", true)) throw error
-                    onStatus("公开附件接口暂不可用，正在尝试备用解析…")
-                    null
-                }
-                if (sources != null) downloadSources(selectMedia(sources, selection), directory, settings.threads, onStatus, context, job, onOutput)
-                else downloadWithYtDlp(context, input.url, directory, settings, onStatus, job = job, onOutput = onOutput)
-            }
-            Platform.INSTAGRAM -> {
+                onStatus("正在解析 X 图片、视频和 GIF…")
                 val sources = selectMedia(resolveMedia(context, input, settings, job), selection)
-                sources.map { source ->
-                    val info = source.videoInfo
-                    if (info == null) downloadSources(listOf(source), directory, settings.threads, onStatus, context, job, onOutput).single()
-                    else {
-                        val target = File(directory, source.fileName.substringBeforeLast('.'))
-                        check(target.isDirectory || target.mkdirs()) { "无法创建视频临时目录" }
-                        val infoFile = File(target, "instagram-info.json")
+                if (sources.none { TwitterPosts.isHls(it) }) {
+                    downloadSources(sources, directory, settings.threads, onStatus, context, job, onOutput)
+                } else sources.map { source ->
+                    if (!TwitterPosts.isHls(source)) {
+                        downloadSources(listOf(source), directory, settings.threads, onStatus, context, job, onOutput).single()
+                    } else {
+                        val folder = File(directory, source.fileName.substringBeforeLast('.'))
+                        check(folder.isDirectory || folder.mkdirs()) { "无法创建下载临时目录" }
+                        downloadWithYtDlp(context, source.urls.single(), folder, settings, onStatus, job = job,
+                            onOutput = { onOutput(it.copy(isGif = source.isGif)) }, outputName = source.fileName,
+                            platform = Platform.TWITTER).single()
+                    }
+                }
+            }
+            Platform.INSTAGRAM -> instagramDownloads.download(jobId, selection, job::check, resolve = {
+                job.emit(EngineProgress(TaskStage.PARSING), force = true)
+                onStatus("正在解析 Instagram 媒体…")
+                resolveMedia(context, input, settings, job)
+            }) { source ->
+                val info = source.videoInfo
+                if (info == null) downloadSources(listOf(source), directory, settings.threads, onStatus, context, job, onOutput).single()
+                else {
+                    val target = File(directory, source.fileName.substringBeforeLast('.'))
+                    check(target.isDirectory || target.mkdirs()) { "无法创建视频临时目录" }
+                    val infoFile = File(target, "instagram-info.json")
+                    try {
                         infoFile.writeText(info.toString())
-                        try {
-                            downloadWithYtDlp(context, input.url, target, settings, onStatus, infoFile, job, onOutput).single()
-                        } finally {
-                            infoFile.delete()
-                        }
+                        downloadWithYtDlp(context, input.url, target, settings, onStatus, infoFile, job, onOutput, instagram = true).single()
+                    } finally {
+                        infoFile.delete()
                     }
                 }
             }
@@ -98,7 +103,11 @@ object DownloadEngine {
                     infoFile.delete()
                 }
             }
-            else -> downloadWithYtDlp(context, input.url, directory, settings, onStatus, job = job, onOutput = onOutput)
+            Platform.BILIBILI, Platform.YOUTUBE -> AccountStore.withCookieFile(context, input.platform) { cookieFile ->
+                downloadWithYtDlp(context, input.url, directory, settings, onStatus, job = job, onOutput = onOutput,
+                    cookieFile = cookieFile, platform = input.platform)
+            }
+            Platform.TIKTOK -> downloadWithYtDlp(context, input.url, directory, settings, onStatus, job = job, onOutput = onOutput)
         }
         job.check()
         check(result.isNotEmpty() && result.all { it.isFile && it.length() > 0 }) { "下载结束，但没有找到完整媒体文件" }
@@ -128,32 +137,24 @@ object DownloadEngine {
                     DouyinResolver.enrichImages(sources, desktop, id, settings.quality)
                 }
             }
-            Platform.TWITTER -> twitterSources(input.url, settings.quality, job)
-            Platform.INSTAGRAM -> {
+            Platform.PLUGIN -> LinkPlugins.resolve(context, input.url, job)
+            Platform.TWITTER -> TwitterPosts.resolve(context, input.url, settings, job) { initialize(context) {} }
+            Platform.INSTAGRAM -> InstagramMedia.retryRateLimit(job::check, { Thread.sleep(2_000) }) {
                 val canonical = InstagramMedia.resolve(input.url, job)
                 initialize(context) {}
                 job.check()
-                val cookies = InstagramCookies.copyForExtractor(context)
-                val output = try {
-                    InstagramMedia.retryRateLimit(job::check, { Thread.sleep(2_000) }) {
-                        val request = YoutubeDLRequest(canonical).apply {
-                            addOption("--ignore-config")
-                            addOption("--dump-single-json")
-                            addOption("--skip-download")
-                            addOption("--ignore-no-formats-error")
-                            addOption("--socket-timeout", 12)
-                            addOption("--retries", 0)
-                            cookies?.let { addOption("--cookies", it.absolutePath) }
-                            systemProxyFor(canonical)?.let { addOption("--proxy", it) }
-                        }
-                        YoutubeDL.getInstance().execute(request = request, processId = job.id, redirectErrorStream = false).out
-                    }
-                } finally { cookies?.delete() }
-                job.check()
-                val info = try { JSONObject(output) } catch (_: Exception) {
-                    throw IOException(InstagramMedia.failure(if (output.isBlank()) "" else "invalid response"))
+                val request = YoutubeDLRequest(canonical).apply {
+                    addOption("--ignore-config")
+                    addOption("--dump-single-json")
+                    addOption("--skip-download")
+                    addOption("--ignore-no-formats-error") // The same extractor returns image-only posts.
+                    addOption("--socket-timeout", 12)
+                    addOption("--retries", 0)
+                    systemProxyFor(canonical)?.let { addOption("--proxy", it) }
                 }
-                InstagramMedia.sources(info, canonical)
+                val response = YoutubeDL.getInstance().execute(request = request, processId = job.id, redirectErrorStream = false)
+                job.check()
+                InstagramMedia.readSources(response.out, response.err, canonical)
             }
             else -> error("此平台不提供媒体清单")
         }
@@ -165,6 +166,7 @@ object DownloadEngine {
         if (initialized) return
         onStatus("首次使用，正在准备下载引擎…")
         YoutubeDL.getInstance().init(context.applicationContext)
+        BundledEngine.install(context.applicationContext)
         FFmpeg.getInstance().init(context.applicationContext)
         Aria2c.getInstance().init(context.applicationContext)
         initialized = true
@@ -179,12 +181,24 @@ object DownloadEngine {
         infoFile: File? = null,
         job: DownloadJob,
         onOutput: (EngineOutput) -> Unit,
+        instagram: Boolean = false,
+        cookieFile: File? = null,
+        platform: Platform? = null,
+        outputName: String = "%(id)s_%(autonumber)03d.%(ext)s",
     ): List<File> {
         initialize(context, onStatus)
-        val proxy = systemProxyFor(url)
-        onStatus(if (infoFile != null) "浏览器解析完成，正在下载…" else if (proxy == null) "正在解析并下载…" else "正在通过系统代理解析并下载…")
+        val proxy = settings.mediaProxy?.takeIf { platform == Platform.TWITTER || platform == Platform.YOUTUBE }
+            ?: systemProxyFor(url)
+        onStatus(when {
+            instagram -> "正在下载 Instagram 视频…"
+            infoFile != null -> "浏览器解析完成，正在下载…"
+            proxy == null -> "正在解析并下载…"
+            else -> "正在通过代理解析并下载…"
+        })
         val request = (if (infoFile == null) YoutubeDLRequest(url) else YoutubeDLRequest(emptyList())).apply {
             if (infoFile != null) addOption("--load-info-json", infoFile.absolutePath)
+            addOption("--ignore-config")
+            cookieFile?.let { addOption("--cookies", it.absolutePath) }
             // The native Python process cannot read Android's HTTP proxy/PAC settings itself.
             if (proxy != null) addOption("--proxy", proxy)
             addOption("--format", formatSelector(settings.quality))
@@ -206,9 +220,11 @@ object DownloadEngine {
             addOption("--retries", 3)
             addOption("--fragment-retries", 3)
             addOption("--print", "after_move:filepath")
-            addOption("--output", File(directory, "%(id)s_%(autonumber)03d.%(ext)s").absolutePath)
+            addOption("--output", File(directory, outputName).absolutePath)
         }
         var lastStatusAt = 0L
+        // aria2 can report an HTTP status on stdout while yt-dlp only reports its exit code on stderr.
+        val diagnostics = if (instagram) StringBuilder() else null
         try {
             YoutubeDL.getInstance().execute(
                 request = request,
@@ -216,6 +232,10 @@ object DownloadEngine {
                 redirectErrorStream = false,
                 callback = { progress, _, line ->
                     job.check()
+                    if (diagnostics != null && !line.startsWith(DownloadProgressParser.PREFIX)) synchronized(diagnostics) {
+                        diagnostics.append(line.takeLast(1000)).append('\n')
+                        if (diagnostics.length > 4096) diagnostics.delete(0, diagnostics.length - 4096)
+                    }
                     DownloadProgressParser.ytDlp(progress, line)?.let { value ->
                         job.emit(value)
                         val now = System.nanoTime()
@@ -229,7 +249,10 @@ object DownloadEngine {
             )
         } catch (error: Exception) {
             job.check()
-            throw IOException(ytDlpFailureMessage(error.message), error)
+            if (diagnostics != null) throw InstagramMedia.failure(error, media = true, diagnostics = synchronized(diagnostics) {
+                diagnostics.toString()
+            })
+            throw IOException(ytDlpFailureMessage(error.message, platform, cookieFile != null), error)
         }
         return directory.walkTopDown().filter {
             it.isFile && it.length() > 0 && it.extension.lowercase(Locale.ROOT) in
@@ -241,7 +264,7 @@ object DownloadEngine {
         }
     }
 
-    internal fun ytDlpFailureMessage(message: String?): String {
+    internal fun ytDlpFailureMessage(message: String?, platform: Platform? = null, signedIn: Boolean = false): String {
         val detail = message?.trim().orEmpty()
         if (listOf("No address associated with hostname", "Name or service not known",
                 "Temporary failure in name resolution", "getaddrinfo failed", "Unable to resolve host")
@@ -251,6 +274,15 @@ object DownloadEngine {
         if (detail.contains("no impersonate target is available", ignoreCase = true) &&
             detail.contains("HTTP Error 403", ignoreCase = true)) {
             return "站点拒绝访问（HTTP 403）。日志还提示浏览器请求模拟不可用。请先确认手机代理及该链接可访问；若仍失败，需要支持站点验证的解析引擎。"
+        }
+        if (platform == Platform.BILIBILI || platform == Platform.YOUTUBE) {
+            val site = if (platform == Platform.BILIBILI) "哔哩哔哩" else "YouTube"
+            if (listOf("login", "log in", "sign in", "cookies", "account", "登录").any { detail.contains(it, true) }) {
+                val action = if (signedIn) "登录可能已失效，请在设置中重新授权" else "请在设置中添加该站点的登录信息"
+                return "$site 要求登录验证。$action，并确认账号有权观看该内容。"
+            }
+            if (detail.contains("HTTP Error 403", true)) return "$site 拒绝了请求（403），请检查网络、登录状态和观看权限。"
+            if (signedIn) return "$site 下载失败，请检查网络、登录状态和视频权限后重试。"
         }
         return detail.takeLast(1600).ifEmpty { "请检查网络和链接是否可公开访问" }
     }
@@ -368,6 +400,7 @@ object DownloadEngine {
             return existing
         }
         val part = File(directory, source.fileName + ".part")
+        val instagram = source.selectionId?.startsWith("instagram:") == true
         var lastError: Exception? = null
         for (url in source.urls.distinct()) {
             job?.check()
@@ -375,17 +408,17 @@ object DownloadEngine {
             try {
                 if (nativeContext != null && (threads > 1 || File(part.path + ".aria2").isFile)) {
                     try {
-                        transferWithAria2(nativeContext, url, part, source.headers, threads, job, onProgress)
+                        transferWithAria2(nativeContext, url, part, source.headers, threads, job, onProgress, source.mediaProxy)
                     } catch (_: IOException) {
                         job?.check()
                         if (Thread.currentThread().isInterrupted) throw DownloadCanceledException()
                         part.delete()
                         File(part.path + ".aria2").delete()
-                        transfer(url, part, source.headers, job, onProgress)
+                        transfer(url, part, source.headers, job, onProgress, instagram, source.mediaProxy)
                     }
                 } else {
                     if (File(part.path + ".aria2").exists()) { part.delete(); File(part.path + ".aria2").delete() }
-                    transfer(url, part, source.headers, job, onProgress)
+                    transfer(url, part, source.headers, job, onProgress, instagram, source.mediaProxy)
                 }
                 val prefix = part.inputStream().use { input -> ByteArray(64).let { bytes -> bytes.copyOf(input.read(bytes).coerceAtLeast(0)) } }
                 val name = if (isImage) {
@@ -404,7 +437,8 @@ object DownloadEngine {
                 if (error is InterruptedException || error is DownloadCanceledException || Thread.currentThread().isInterrupted) throw DownloadCanceledException()
                 // Keep transport partials for Range/aria2 continuation; invalid media is never resumed.
                 if (error !is IOException || error.message?.contains("不是有效图片") == true || error.message?.contains("没有返回有效 MP4") == true) part.delete()
-                lastError = error
+                // If all image candidates fail, keep a CDN expiry response even if a later candidate had no details.
+                if ((lastError as? InstagramMedia.Failure)?.reason != InstagramMedia.Reason.EXPIRED) lastError = error
             }
         }
         throw IOException("${source.fileName} 下载失败：${lastError?.message ?: "没有可用的下载地址"}", lastError)
@@ -429,7 +463,7 @@ object DownloadEngine {
     }
 
     private fun transferWithAria2(context: Context, url: String, target: File, headers: Map<String, String>, threads: Int,
-                                  job: DownloadJob?, onProgress: (EngineProgress) -> Unit) {
+                                  job: DownloadJob?, onProgress: (EngineProgress) -> Unit, mediaProxy: String?) {
         requireMediaUrl(url)
         val root = File(context.noBackupFilesDir, "youtubedl-android/packages")
         val command = mutableListOf(
@@ -444,7 +478,7 @@ object DownloadEngine {
             "--user-agent=$USER_AGENT",
         )
         headers.forEach { (key, value) -> command += "--header=$key: $value" }
-        systemProxyFor(url)?.let { command += "--all-proxy=$it" }
+        (mediaProxy ?: systemProxyFor(url))?.let { command += "--all-proxy=$it" }
         command += url
         val process = ProcessBuilder(command).redirectErrorStream(true).apply {
             environment()["LD_LIBRARY_PATH"] = listOf("python", "ffmpeg", "aria2c").joinToString(":") {
@@ -481,9 +515,15 @@ object DownloadEngine {
         require(parsed.scheme in setOf("https", "http") && !parsed.host.isNullOrEmpty() && parsed.rawUserInfo == null) { "无效的媒体地址" }
     }
 
-    internal fun connection(url: String, headers: Map<String, String>): HttpURLConnection {
+    internal fun connection(url: String, headers: Map<String, String>, mediaProxy: String? = null): HttpURLConnection {
         requireMediaUrl(url)
-        return (URL(url).openConnection() as HttpURLConnection).apply {
+        val proxy = mediaProxy?.let {
+            val uri = URI(it)
+            Proxy(Proxy.Type.HTTP, InetSocketAddress(uri.host, uri.port))
+        }
+        val address = URL(url)
+        val connection = if (proxy == null) address.openConnection() else address.openConnection(proxy)
+        return (connection as HttpURLConnection).apply {
             connectTimeout = 8_000
             readTimeout = 12_000
             instanceFollowRedirects = true
@@ -493,37 +533,13 @@ object DownloadEngine {
         }
     }
 
-    private fun readText(url: String, headers: Map<String, String> = emptyMap(), job: DownloadJob? = null): String {
-        val connection = connection(url, headers)
-        job?.add(connection)
-        try {
-            check(connection.responseCode in 200..299) { "服务器返回 HTTP ${connection.responseCode}" }
-            return connection.inputStream.bufferedReader().use { input ->
-                val text = StringBuilder()
-                val buffer = CharArray(8192)
-                val started = System.nanoTime()
-                while (true) {
-                    job?.check()
-                    if ((System.nanoTime() - started) / 1_000_000 > 20_000) throw IOException("解析接口请求超时")
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    check(text.length + count <= 5_000_000) { "解析接口返回的数据过大" }
-                    text.append(buffer, 0, count)
-                }
-                text.toString()
-            }
-        } finally {
-            job?.remove(connection)
-            connection.disconnect()
-        }
-    }
-
-    private fun transfer(url: String, target: File, headers: Map<String, String>, job: DownloadJob?, onProgress: (EngineProgress) -> Unit) {
+    private fun transfer(url: String, target: File, headers: Map<String, String>, job: DownloadJob?,
+                         onProgress: (EngineProgress) -> Unit, instagram: Boolean, mediaProxy: String?) {
         var resume = true
         while (true) {
             job?.check()
             val offset = if (resume && target.isFile) target.length() else 0L
-            val connection = connection(url, headers).apply { if (offset > 0) setRequestProperty("Range", "bytes=$offset-") }
+            val connection = connection(url, headers, mediaProxy).apply { if (offset > 0) setRequestProperty("Range", "bytes=$offset-") }
             job?.add(connection)
             try {
                 val code = connection.responseCode
@@ -531,6 +547,15 @@ object DownloadEngine {
                     val total = Regex("bytes\\s+\\*/(\\d+)", RegexOption.IGNORE_CASE).matchEntire(connection.getHeaderField("Content-Range").orEmpty())?.groupValues?.get(1)?.toLongOrNull()
                     if (total == offset) { onProgress(EngineProgress(TaskStage.DOWNLOADING, 1f, offset, total)); return }
                     resume = false; continue
+                }
+                if (instagram && code !in 200..299 && InstagramMedia.isCdn(connection.url.toExternalForm())) {
+                    val body = if (code == 403) runCatching {
+                        connection.errorStream?.bufferedReader()?.use { reader ->
+                            val buffer = CharArray(512)
+                            String(buffer, 0, reader.read(buffer).coerceAtLeast(0))
+                        }.orEmpty()
+                    }.getOrDefault("") else ""
+                    throw InstagramMedia.mediaHttpFailure(code, body)
                 }
                 check(code in 200..299) { "服务器返回 HTTP $code" }
                 val resumedTotal = if (code == 206) DownloadProgressParser.resumedTotal(connection.getHeaderField("Content-Range"), offset, connection.contentLengthLong) else null
@@ -586,29 +611,7 @@ object DownloadEngine {
         }
     }
 
-    private val twitterHosts = setOf("x.com", "www.x.com", "mobile.x.com", "m.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com", "m.twitter.com")
-    private val tweetPath = Regex("/(?:i/web/status|[^/]+/status|statuses)/(\\d+)(?:/(photo|video)/(\\d+))?/?")
-
-    private fun twitterSources(url: String, quality: String, job: DownloadJob? = null): List<MediaSource> {
-        val uri = URI(url)
-        val host = uri.host?.lowercase(Locale.ROOT)
-        require(uri.scheme in setOf("https", "http") && uri.rawUserInfo == null && uri.port in setOf(-1, 80, 443)) { "推特链接无效" }
-        if (host == "pbs.twimg.com") return listOf(MediaSource(listOf(originalImage(url)), "twitter_image.image"))
-        if (host == "video.twimg.com") {
-            require(uri.path.endsWith(".mp4", true)) { "视频直链需以 .mp4 结尾，请改用推文链接" }
-            return listOf(MediaSource(listOf(url), "twitter_video.mp4"))
-        }
-        require(host in twitterHosts) { "请使用 x.com 或 twitter.com 推文链接" }
-        val match = tweetPath.matchEntire(uri.path) ?: throw IllegalArgumentException("请复制单条推文的完整链接")
-        val id = match.groupValues[1]
-        val json = JSONObject(readText(
-            "https://cdn.syndication.twimg.com/tweet-result?id=$id&lang=en&token=${syndicationToken(id)}",
-            mapOf("User-Agent" to "Googlebot", "Referer" to "https://platform.twitter.com/"),
-            job,
-        ))
-        return parseTwitterMedia(json, url, quality)
-    }
-
+    internal val tweetPath = Regex("/(?:i/web/status|[^/]+/status(?:es)?|statuses)/([0-9]{1,22})(?:/(photo|video)/([0-9]{1,4}))?/?")
     internal fun parseTwitterMedia(json: JSONObject, url: String, quality: String): List<MediaSource> {
         val match = tweetPath.matchEntire(URI(url).path) ?: throw IllegalArgumentException("推文链接格式无效")
         val id = match.groupValues[1]
@@ -619,12 +622,18 @@ object DownloadEngine {
         }
         require(selected == null || selected > 0) { "附件序号需要从 1 开始" }
         // mediaDetails belongs to this tweet; quoted_tweet/extended_entities can include someone else's files.
-        val media = json.optJSONArray("mediaDetails") ?: throw IOException("推文没有公开可下载的图片或视频，可能需要登录")
+        val media = json.optJSONArray("mediaDetails")?.takeIf { it.length() > 0 }
+            ?: throw IOException("本条推文没有公开可下载的图片、视频或 GIF，请检查原帖和查看权限")
         val result = mutableListOf<MediaSource>()
         for (index in 0 until media.length()) {
             if (selected != null && selected != index + 1) continue
-            val item = media.getJSONObject(index)
-            val type = item.optString("type")
+            val item = media.optJSONObject(index) ?: continue
+            val variants = item.optJSONObject("video_info")?.optJSONArray("variants")
+            val valid = (0 until (variants?.length() ?: 0)).mapNotNull { i ->
+                val candidate = variants?.optJSONObject(i) ?: return@mapNotNull null
+                TwitterPosts.variant(candidate.optString("url"))?.let { it to candidate.optLong("bitrate", 0) }
+            }.distinctBy { it.first }
+            val type = if (valid.any { it.first.path.startsWith("/tweet_video/", true) }) "animated_gif" else item.optString("type")
             if (kind.isNotEmpty() && type != "animated_gif") {
                 require((kind == "photo") == (type == "photo")) { "指定附件类型与链接不符，请复制推文链接重试" }
             }
@@ -636,21 +645,25 @@ object DownloadEngine {
             val picture = item.optString("media_url_https").ifEmpty { item.optString("media_url") }
             val preview = runCatching { twitterImage(picture, "small") }.getOrNull()
             when (type) {
-                "photo" -> result += MediaSource(listOf(originalImage(picture)), "$stem.image", selectionId = identity,
-                    previewUrls = listOfNotNull(preview))
+                "photo" -> {
+                    val original = runCatching { originalImage(picture) }.getOrNull()
+                    if (original == null && selected == null && media.length() > 1) continue
+                    result += MediaSource(listOf(requireNotNull(original) { "附件图片地址无效，请检查推文" }),
+                        "$stem.image", selectionId = identity, previewUrls = listOfNotNull(preview))
+                }
                 "video", "animated_gif" -> {
-                    val array = item.optJSONObject("video_info")?.optJSONArray("variants") ?: throw IOException("附件 ${index + 1} 没有可下载的视频")
-                    val variants = (0 until array.length()).map { array.getJSONObject(it) }.filter {
-                        val link = it.optString("url")
-                        link.isNotEmpty() && (it.optString("content_type") == "video/mp4" || runCatching { URI(link).path.endsWith(".mp4", true) }.getOrDefault(false))
-                    }
+                    if (valid.isEmpty() && selected == null && media.length() > 1) continue
+                    val mp4 = valid.filter { it.first.path.endsWith(".mp4", true) }
                     val limit = quality.toIntOrNull()
-                    val allowed = if (limit == null) variants else variants.filter {
-                        val dimensions = Regex("/(\\d+)x(\\d+)/").find(URI(it.getString("url")).path)
-                        dimensions == null || minOf(dimensions.groupValues[1].toInt(), dimensions.groupValues[2].toInt()) <= limit
-                    }.ifEmpty { variants.minByOrNull { it.optLong("bitrate", 0) }?.let(::listOf) ?: emptyList() }
-                    val best = allowed.maxByOrNull { it.optLong("bitrate", 0) } ?: throw IOException("附件 ${index + 1} 没有可下载的 MP4 视频")
-                    result += MediaSource(listOf(best.getString("url")), "$stem.mp4", isGif = type == "animated_gif",
+                    fun size(variant: Pair<URI, Long>): Int {
+                        val dimensions = Regex("/(\\d{1,5})x(\\d{1,5})/").find(variant.first.path) ?: return 0
+                        return minOf(dimensions.groupValues[1].toInt(), dimensions.groupValues[2].toInt())
+                    }
+                    val rank = compareBy<Pair<URI, Long>>({ size(it) }, { it.second })
+                    val best = mp4.filter { limit == null || size(it) <= limit }.maxWithOrNull(rank)
+                        ?: mp4.minWithOrNull(rank) ?: valid.firstOrNull()
+                        ?: throw IOException("附件 ${index + 1} 没有可用的视频流，请检查原帖")
+                    result += MediaSource(listOf(best.first.toASCIIString()), "$stem.mp4", isGif = type == "animated_gif",
                         selectionId = identity, previewUrls = listOfNotNull(preview))
                 }
             }
@@ -664,9 +677,9 @@ object DownloadEngine {
     private fun twitterImage(url: String, size: String): String {
         val uri = URI(url)
         val path = uri.path.orEmpty()
-        val photo = Regex("/media/[\\w-]+(?:\\.[a-zA-Z0-9]+)?(?::[\\w]+)?").matches(path)
+        val photo = Regex("/(?:media|card_img/[0-9]+)/[\\w-]+(?:\\.[a-zA-Z0-9]+)?(?::[\\w]+)?").matches(path)
         val poster = size == "small" && Regex(
-            "/(?:tweet_video_thumb|(?:ext_tw_video_thumb|amplify_video_thumb)/[0-9]+/pu/img)/[\\w-]+\\.(?:jpg|png|webp)"
+            "/(?:tweet_video_thumb|(?:ext_tw_video_thumb|amplify_video_thumb)/[0-9]+/(?:pu/)?img)/[\\w-]+\\.(?:jpg|png|webp)"
         ).matches(path)
         require(uri.host.equals("pbs.twimg.com", true) && uri.rawUserInfo == null && uri.port in setOf(-1, 80, 443) &&
             (photo || poster)) { "这不是有效的推特图片地址" }
@@ -674,27 +687,4 @@ object DownloadEngine {
         return URI("https", null, "pbs.twimg.com", -1, path.substringBefore(':'), query.joinToString("&"), null).toASCIIString()
     }
 
-    internal fun syndicationToken(id: String): String {
-        val value = id.toDouble() / 1e15 * Math.PI
-        require(value.isFinite() && value > 0) { "推文编号无效" }
-        var integer = value.toLong()
-        var fraction = value - integer
-        var delta = Math.ulp(value) / 2
-        val digits = mutableListOf<Int>()
-        while (fraction >= delta) {
-            delta *= 36
-            fraction *= 36
-            val digit = fraction.toInt()
-            digits += digit
-            fraction -= digit
-            if ((fraction > 0.5 || (fraction == 0.5 && digit % 2 == 1)) && fraction + delta > 1) {
-                var index = digits.lastIndex
-                while (index >= 0 && digits[index] == 35) { digits.removeAt(index); index-- }
-                if (index >= 0) digits[index]++ else integer++
-                break
-            }
-        }
-        val alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
-        return (integer.toString(36) + digits.joinToString("") { alphabet[it].toString() }).replace("0", "")
-    }
 }

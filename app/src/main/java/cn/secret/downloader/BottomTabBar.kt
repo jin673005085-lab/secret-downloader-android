@@ -1,6 +1,5 @@
 package cn.secret.downloader
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
@@ -18,12 +17,12 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.SystemClock
-import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -55,6 +54,13 @@ class BottomTabBar(
     private val tint = View(context).apply {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
+    private val selection = View(context).apply {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        background = theme.shape(theme.primarySoft, 19).apply { setStroke(1, theme.edge) }
+    }
+    private val buttonRow = LinearLayout(context)
+    private val slide = PathInterpolator(.22f, .72f, .24f, 1f)
+    private var selectionTarget = Float.NaN
     private var backdrop: View? = null
     private var observer: ViewTreeObserver? = null
     private var bitmap: Bitmap? = null
@@ -93,15 +99,18 @@ class BottomTabBar(
         }
         updateTint()
         addView(tint, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(LinearLayout(context).apply {
+        addView(selection, LayoutParams(theme.dp(96), theme.dp(52), Gravity.TOP or Gravity.LEFT).apply {
+            topMargin = theme.dp(6)
+        })
+        addView(buttonRow.apply {
             orientation = LinearLayout.HORIZONTAL
             clipChildren = false
             labels.forEachIndexed { index, title ->
-                addView(makeButton(index, title), LinearLayout.LayoutParams(0, theme.dp(56), 1f))
+                addView(makeButton(index, title), LinearLayout.LayoutParams(0, theme.dp(UiTheme.TAB_HEIGHT), 1f))
             }
-        }, LayoutParams(LayoutParams.MATCH_PARENT, theme.dp(56)))
+        }, LayoutParams(LayoutParams.MATCH_PARENT, theme.dp(UiTheme.TAB_HEIGHT)))
         addView(View(context).apply {
-            setBackgroundColor(alpha(theme.text, 0.12f))
+            setBackgroundColor(alpha(theme.text, 0.065f))
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LayoutParams(LayoutParams.MATCH_PARENT, max(1, ceil(resources.displayMetrics.density * 0.5).toInt())))
         select(0, false)
@@ -114,7 +123,7 @@ class BottomTabBar(
         icons += icon
         val label = TextView(context).apply {
             text = title
-            textSize = 10f
+            textSize = 11f
             includeFontPadding = false
             gravity = Gravity.CENTER
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -141,7 +150,8 @@ class BottomTabBar(
             tag = "tab_button_$index"
             isClickable = true
             isFocusable = true
-            background = RippleDrawable(ColorStateList.valueOf(alpha(theme.primary, 0.12f)), null, null)
+            background = RippleDrawable(ColorStateList.valueOf(alpha(theme.primary, 0.10f)), null,
+                theme.shape(Color.WHITE, 20))
             accessibilityDelegate = object : AccessibilityDelegate() {
                 override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                     super.onInitializeAccessibilityNodeInfo(host, info)
@@ -181,10 +191,11 @@ class BottomTabBar(
             button.isSelected = selected
             icons[position].setImageDrawable(TabIcon(position, selected,
                 if (selected) theme.primary else theme.secondary, theme.onPrimary))
-            titles[position].setTextColor(if (selected) theme.primary else theme.secondary)
+            titles[position].setTextColor(if (selected) theme.primaryText else theme.secondary)
             titles[position].typeface = Typeface.create(if (selected) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
             updateDescription(position)
         }
+        positionSelection(animate)
         if (animate) bounce(index)
         refreshBackdrop()
     }
@@ -194,14 +205,15 @@ class BottomTabBar(
             val safeCount = count.coerceAtLeast(0)
             if (badgeCounts[index] != safeCount) {
                 badgeCounts[index] = safeCount
-                badges[index].text = if (safeCount > 99) "99+" else safeCount.toString()
                 badges[index].visibility = if (safeCount == 0) GONE else VISIBLE
+                UiMotion.replace(badges[index], if (safeCount > 99) "99+" else safeCount.toString())
                 updateDescription(index)
             }
         }
     }
 
-    fun setBottomInset(pixels: Int) {
+    fun setBottomInset(pixels: Int, left: Int = 0, right: Int = 0) {
+        buttonRow.setPadding(left, 0, right, 0)
         val safeInset = pixels.coerceAtLeast(0)
         if (bottomInset != safeInset) {
             bottomInset = safeInset
@@ -219,7 +231,29 @@ class BottomTabBar(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(theme.dp(56) + bottomInset, MeasureSpec.EXACTLY))
+        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(theme.dp(UiTheme.TAB_HEIGHT) + bottomInset, MeasureSpec.EXACTLY))
+        val width = (buttons.first().measuredWidth - theme.dp(10)).coerceIn(0, theme.dp(96))
+        selection.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(theme.dp(52), MeasureSpec.EXACTLY))
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        positionSelection(false)
+    }
+
+    private fun positionSelection(animate: Boolean) {
+        val button = buttons[selectedIndex]
+        if (button.width == 0 || selection.width == 0) return
+        val x = buttonRow.left + button.left + (button.width - selection.width) / 2f
+        if (selectionTarget == x) return
+        selectionTarget = x
+        selection.animate().cancel()
+        if (animate && isShown && UiMotion.enabled(this)) {
+            selection.animate().x(x).setDuration(205).setInterpolator(slide).start()
+        } else {
+            selection.x = x
+        }
     }
 
     private fun updateDescription(index: Int) {
@@ -245,9 +279,7 @@ class BottomTabBar(
         y.cancel()
         icons[index].scaleX = 1f
         icons[index].scaleY = 1f
-        val enabled = if (Build.VERSION.SDK_INT >= 26) ValueAnimator.areAnimatorsEnabled() else
-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
-        if (enabled) {
+        if (UiMotion.enabled(this)) {
             // Initial velocity gives a 1.15 peak, then the spring returns both axes to 1.
             x.setStartVelocity(6f).start()
             y.setStartVelocity(6f).start()
@@ -317,7 +349,7 @@ class BottomTabBar(
     }
 
     private fun updateTint() {
-        tint.setBackgroundColor(alpha(theme.surface, if (blurAvailable) 0.72f else 0.90f))
+        tint.setBackgroundColor(alpha(theme.surface, if (blurAvailable) 0.81f else 0.96f))
     }
 
     private fun startObserving() {
@@ -354,6 +386,8 @@ class BottomTabBar(
 
     override fun onDetachedFromWindow() {
         stopObserving()
+        selection.animate().cancel()
+        selectionTarget = Float.NaN
         iconSprings.forEach { (x, y) -> x.cancel(); y.cancel() }
         icons.forEach { it.scaleX = 1f; it.scaleY = 1f }
         releaseBitmap()

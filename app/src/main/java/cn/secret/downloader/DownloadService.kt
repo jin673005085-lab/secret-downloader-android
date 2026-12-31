@@ -129,7 +129,7 @@ class DownloadService : Service() {
                 val info = outputs[original.absolutePath]
                 val file = if (info?.isGif == true && !original.extension.equals("gif", true)) {
                     GifConverter.convert(this, original, File(directory, "${original.nameWithoutExtension}.gif").apply { delete() },
-                        JSONObject().put("fps", 15).put("width", 480).put("endMs", 15_000).toString(),
+                        JSONObject().put("fps", 15).put("width", 720).toString(), downloaded = true,
                         onProgress = { reportProgress(task, EngineProgress(TaskStage.ENCODING, it)) })
                 } else original
                 reportProgress(task, EngineProgress(TaskStage.SAVING))
@@ -175,9 +175,12 @@ class DownloadService : Service() {
                 publishedBytes += item.sizeBytes
             }
             val first = published.first()
-            repository.report(task.id, task.attempt) { it.copy(status = TaskStatus.COMPLETED, stage = TaskStage.SAVING,
-                progress = 1f, bytesDone = publishedBytes, bytesTotal = publishedBytes,
-                speedBps = null, etaSeconds = null, finishedAt = System.currentTimeMillis(), outputUri = first.uri, coverUri = first.coverUri, outputs = published.toList()) }
+            repository.report(task.id, task.attempt) {
+                DownloadEngine.instagramDownloads.forget(task.id)
+                it.copy(status = TaskStatus.COMPLETED, stage = TaskStage.SAVING, progress = 1f,
+                    bytesDone = publishedBytes, bytesTotal = publishedBytes, speedBps = null, etaSeconds = null,
+                    finishedAt = System.currentTimeMillis(), outputUri = first.uri, coverUri = first.coverUri, outputs = published.toList())
+            }
         } catch (error: Throwable) {
             val current = repository.get(task.id)
             keepFiles = current?.status != TaskStatus.CANCELED && (current?.status in setOf(TaskStatus.PAUSED, TaskStatus.INTERRUPTED) ||
@@ -303,12 +306,13 @@ class DownloadService : Service() {
             jobTypes.remove(id)
             activeService?.let { service -> service.main.post { service.stopIfIdle() } }
             if (deleteFiles) {
+                DownloadEngine.instagramDownloads.forget(id)
                 val attempt = TaskRepository.get(context).get(id)?.attempt ?: 0
                 cleanup.execute { File(jobDirectory(context, id), "attempt-$attempt").deleteRecursively() }
             }
         }
         fun enqueue(context: Context, text: String) {
-            val parsed = InputParser.parse(text)
+            val parsed = LinkPlugins.parse(context, text)
             TaskRepository.get(context).create(TaskType.DOWNLOAD, "${parsed.platform.name} 链接下载", parsed.url)
         }
         fun enqueueVideo(context: Context, uri: Uri, cover: Uri? = null, coverTimeUs: Long = 0L) {
